@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Atlas'ın Uçağı</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#1d2350}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#7cc8f5;font-family:"Baloo 2",system-ui,sans-serif;color:var(--ink);user-select:none;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.top{position:fixed;top:max(8px,env(safe-area-inset-top));left:10px;right:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;pointer-events:none}
+.count{font-size:28px;font-weight:800;background:rgba(255,255,255,.85);border-radius:999px;padding:0 16px;line-height:44px;margin-right:auto}
+.top button{pointer-events:auto}
+button{font:inherit;font-weight:800;border:0;border-radius:999px;min-height:44px;padding:0 16px;background:rgba(255,255,255,.88);color:var(--ink);cursor:pointer}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+button.on{background:#ffd23f}
+#start{position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(29,35,80,.35)}
+#start.off{display:none}
+.card{background:#fff;border-radius:28px;padding:22px 24px;max-width:460px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.card h1{font-size:40px;line-height:1.05;margin:0 0 8px}
+.card p{margin:6px 0;font-size:16px}
+.go{background:#ff4f6a;color:#fff;font-size:26px;min-height:64px;padding:0 34px;margin:12px 0 4px}
+#panel{position:fixed;top:64px;right:10px;background:#fff;border-radius:20px;padding:12px;display:none;flex-direction:column;gap:8px;box-shadow:0 8px 30px rgba(0,0,0,.2);max-width:260px}
+#panel.on{display:flex}
+#panel small{font-size:13px;line-height:1.3}
+#toast{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);font-size:clamp(34px,8vw,64px);font-weight:800;color:#fff;text-shadow:0 4px 0 #1d2350;pointer-events:none;opacity:0;transition:opacity .3s;text-align:center}
+#toast.on{opacity:1}
+#tip{position:fixed;bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:rgba(255,255,255,.88);border-radius:999px;padding:4px 14px;font-size:14px;pointer-events:none;white-space:nowrap}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="top">
+  <span class="count" id="count">0</span>
+  <button id="center">Ortala</button>
+  <button id="modeBtn">Kolay</button>
+  <button id="gear" aria-label="Ayarlar">Ayarlar</button>
+</div>
+<div id="panel">
+  <button id="invR">Sağ-sol ters</button>
+  <button id="invP">Yukarı-aşağı ters</button>
+  <button id="sound" class="on">Ses açık</button>
+  <small id="sensor">Sensör bekleniyor…</small>
+</div>
+<div id="toast"></div>
+<div id="tip">Parmağınla sürükle ya da telefonu direksiyon gibi çevir</div>
+<div id="start"><div class="card">
+  <h1>Atlas'ın Uçağı</h1>
+  <p>Altın halkaların içinden uç!</p>
+  <p>Telefonu yan çevir, direksiyon gibi tut ve sağa sola çevir.</p>
+  <button class="go" id="go">Uçuşa başla</button>
+  <p><small>Telefonu düz tuttuğun hâlde "Ortala"ya bas.</small></p>
+</div></div>
+<script>
+{
+const cv=document.getElementById('c'), cx=cv.getContext('2d'), $=id=>document.getElementById(id);
+let W=0,H=0;
+function size(){ const d=devicePixelRatio||1; W=innerWidth; H=innerHeight; cv.width=W*d; cv.height=H*d; cx.setTransform(d,0,0,d,0,0); }
+addEventListener('resize',size); size();
+
+/* ---------- durum ---------- */
+const S={px:0,alt:40,roll:0,pitch:0,dist:0,count:0,easy:true,invR:false,invP:false,sound:true,running:false};
+const rings=[], clouds=[], sparks=[];
+let spawnT=0, cloudT=0;
+for(let k=0;k<10;k++) clouds.push({x:(Math.random()-.5)*500,h:70+Math.random()*60,z:40+k*40,s:0.8+Math.random()*0.8});
+
+/* ---------- kontrol: eğme ---------- */
+let tilt={r:0,p:0,ok:false,base:null}, lastMotion=0;
+const isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
+function onMotion(e){
+  const g=e.accelerationIncludingGravity; if(!g||g.x===null) return;
+  let x=g.x,y=g.y,z=g.z; if(isIOS){x=-x;y=-y;z=-z;}
+  const a=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*Math.PI/180;
+  const r=x*Math.cos(a)-y*Math.sin(a), u=x*Math.sin(a)+y*Math.cos(a);
+  const roll=Math.atan2(-r,Math.max(u,0.5))*57.3, pitch=-Math.atan2(z,Math.max(Math.hypot(r,u),0.5))*57.3;
+  if(!tilt.base) tilt.base={r:roll,p:pitch};
+  tilt.r=roll-tilt.base.r; tilt.p=pitch-tilt.base.p; tilt.ok=true; lastMotion=performance.now();
+}
+function calibrate(){ tilt.base=null; toast('Ortalandı'); }
+
+/* ---------- kontrol: dokunma ve klavye ---------- */
+let drag=null; const keys={};
+cv.addEventListener('pointerdown',e=>{ drag={x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY}; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove',e=>{ if(drag){drag.x=e.clientX;drag.y=e.clientY;} });
+['pointerup','pointercancel'].forEach(t=>cv.addEventListener(t,()=>drag=null));
+addEventListener('keydown',e=>keys[e.key]=true); addEventListener('keyup',e=>keys[e.key]=false);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function input(){
+  let r=0,p=0;
+  if(drag){ r=(drag.x-drag.x0)/(W*0.25); p=-(drag.y-drag.y0)/(H*0.25); }
+  else if(keys.ArrowLeft||keys.ArrowRight||keys.ArrowUp||keys.ArrowDown){ r=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0); p=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0); }
+  else if(tilt.ok&&performance.now()-lastMotion<1000){ r=tilt.r/30; p=tilt.p/25; }
+  if(S.invR) r=-r; if(S.invP) p=-p;
+  return {r:clamp(r,-1,1), p:clamp(p,-1,1)};
+}
+
+/* ---------- ses ---------- */
+let ac=null, eng=null, engF=null;
+function audio(){
+  if(ac){ if(ac.state==='suspended') ac.resume(); return; }
+  try{ ac=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; }
+  const o=ac.createOscillator(), f=ac.createBiquadFilter(), g=ac.createGain();
+  o.type='sawtooth'; o.frequency.value=70; f.type='lowpass'; f.frequency.value=380; g.gain.value=0.05;
+  o.connect(f); f.connect(g); g.connect(ac.destination); o.start(); eng=g; engF=o;
+}
+function chime(){
+  if(!ac||!S.sound) return; const t=ac.currentTime;
+  [784,1047,1319].forEach((fr,k)=>{ const o=ac.createOscillator(), g=ac.createGain(); o.type='sine'; o.frequency.value=fr;
+    g.gain.setValueAtTime(0,t+k*0.07); g.gain.linearRampToValueAtTime(0.18,t+k*0.07+0.01); g.gain.exponentialRampToValueAtTime(0.001,t+k*0.07+0.5);
+    o.connect(g); g.connect(ac.destination); o.start(t+k*0.07); o.stop(t+k*0.07+0.55); });
+}
+function toast(t){ const el=$('toast'); el.textContent=t; el.classList.add('on'); clearTimeout(toast.h); toast.h=setTimeout(()=>el.classList.remove('on'),1300); }
+
+/* ---------- oyun döngüsü ---------- */
+const F=()=>Math.min(W,H)*1.1, SPEED=70, RR=13, CAM=8, PD=50;
+const planeY=()=>H/2+CAM*F()/PD;
+function spawnRing(){
+  const spread=S.easy?55:70;
+  rings.push({x:S.px+(Math.random()-.5)*2*spread, h:S.easy?40:20+Math.random()*50, z:420, got:false});
+}
+function step(dt){
+  const c=input();
+  S.roll+=(c.r-S.roll)*Math.min(1,dt*6); S.pitch+=(c.p-S.pitch)*Math.min(1,dt*6);
+  S.px+=S.roll*55*dt;
+  if(S.easy) S.alt+=(40-S.alt)*Math.min(1,dt*2); else S.alt=clamp(S.alt+S.pitch*35*dt,12,80);
+  S.dist+=SPEED*dt;
+  if(eng&&ac){ eng.gain.value=S.sound?0.05:0; engF.frequency.value=66+Math.abs(S.roll)*10+(S.easy?0:S.pitch*8); }
+  spawnT-=dt; if(spawnT<=0){ spawnRing(); spawnT=2.3; }
+  cloudT-=dt; if(cloudT<=0){ clouds.push({x:S.px+(Math.random()-.5)*500,h:70+Math.random()*60,z:420,s:0.8+Math.random()*0.8}); cloudT=0.9; }
+  for(const o of [...rings,...clouds]) o.z-=SPEED*dt;
+  for(const r of rings){
+    if(!r.got&&r.z<PD+3&&r.z>PD-7&&Math.abs(r.x-S.px)<RR*(S.easy?1.25:1)&&Math.abs(r.h-S.alt)<RR*(S.easy?1.6:1)){
+      r.got=true; S.count++; $('count').textContent=S.count; chime(); try{navigator.vibrate&&navigator.vibrate(30);}catch(e){}
+      for(let k=0;k<26;k++){ const a=Math.random()*6.28, v=2+Math.random()*4; sparks.push({x:W/2,y:planeY(),vx:Math.cos(a)*v,vy:Math.sin(a)*v-2,a:1,c:['#ffd23f','#ff4f6a','#fff','#56d364'][k%4]}); }
+      if(S.count%10===0) toast('Süper pilot! '+S.count);
+    }
+  }
+  while(rings.length&&rings[0].z<-10) rings.shift();
+  while(clouds.length&&clouds[0].z<1) clouds.shift();
+}
+function draw(now){
+  const f=F(), bank=S.roll*0.35, hy=S.pitch*(S.easy?20:70);
+  cx.save(); cx.translate(W/2,H/2); cx.rotate(-bank);
+  const R=Math.hypot(W,H);
+  const sky=cx.createLinearGradient(0,-R,0,hy); sky.addColorStop(0,'#3d9be9'); sky.addColorStop(1,'#bfe6ff');
+  cx.fillStyle=sky; cx.fillRect(-R,-R,2*R,R+hy);
+  cx.fillStyle='#5dbb63'; cx.fillRect(-R,hy,2*R,R);
+  for(let k=0;k<40;k++){
+    const z1=k*14+14-(S.dist%28), z2=z1+14; if(z1<=1) continue;
+    if(Math.floor((k*14+14-(S.dist%28)+S.dist)/14)%2) continue;
+    const y1=hy+f*(S.alt+CAM)/z1, y2=hy+f*(S.alt+CAM)/z2;
+    cx.fillStyle='#6fcf6f'; cx.fillRect(-R,y2,2*R,y1-y2);
+  }
+  cx.fillStyle='rgba(255,255,255,.55)'; cx.fillRect(-R,hy-2,2*R,3);
+  const objs=[...clouds.map(o=>({o,k:'c'})),...rings.map(o=>({o,k:'r'}))].sort((a,b)=>b.o.z-a.o.z);
+  for(const {o,k} of objs){
+    if(o.z<=2) continue; const sc=f/o.z*0.25, sx=(o.x-S.px)*sc*4, sy=hy+(S.alt+CAM-o.h)*sc*4;
+    if(k==='c'){ cx.globalAlpha=Math.min(1,(420-o.z)/80)*0.9; cx.fillStyle='#fff';
+      [[0,0,1],[-.9,.2,.7],[.9,.2,.75],[.3,-.4,.7]].forEach(([dx,dy,r])=>{cx.beginPath();cx.arc(sx+dx*30*sc*o.s*4,sy+dy*30*sc*o.s*4,r*30*sc*o.s*4,0,6.28);cx.fill();}); }
+    else if(!o.got){ cx.globalAlpha=Math.min(1,(420-o.z)/60); const rr=RR*sc*4;
+      cx.lineWidth=Math.max(3,rr*0.22); cx.strokeStyle='#c98a00'; cx.beginPath(); cx.arc(sx,sy+rr*0.05,rr,0,6.28); cx.stroke();
+      cx.strokeStyle='#ffd23f'; cx.beginPath(); cx.arc(sx,sy,rr,0,6.28); cx.stroke(); }
+    cx.globalAlpha=1;
+  }
+  cx.restore();
+  drawPlane(now);
+  for(let k=sparks.length-1;k>=0;k--){ const p=sparks[k]; p.x+=p.vx; p.y+=p.vy; p.vy+=0.12; p.a-=0.02;
+    cx.globalAlpha=Math.max(0,p.a); cx.fillStyle=p.c; cx.beginPath(); cx.arc(p.x,p.y,4,0,6.28); cx.fill(); if(p.a<=0) sparks.splice(k,1); }
+  cx.globalAlpha=1;
+}
+function drawPlane(now){
+  const s=Math.min(W,H)/600, x=W/2, y=planeY()+Math.sin(now/400)*3*s;
+  cx.save(); cx.translate(x,y); cx.rotate(S.roll*0.6); cx.scale(s,s); cx.translate(0,-S.pitch*6);
+  cx.fillStyle='rgba(0,0,0,.12)'; cx.beginPath(); cx.ellipse(0,70,90,10,0,0,6.28); cx.fill();
+  cx.fillStyle='#e23a55'; cx.beginPath(); cx.ellipse(0,6,120,14,0,0,6.28); cx.fill();
+  cx.fillStyle='#ffd23f'; cx.fillRect(-100,2,22,8); cx.fillRect(78,2,22,8);
+  cx.fillStyle='#e23a55'; cx.beginPath(); cx.ellipse(0,-20,44,9,0,0,6.28); cx.fill();
+  cx.fillStyle='#ff4f6a'; cx.beginPath(); cx.arc(0,0,30,0,6.28); cx.fill();
+  cx.fillStyle='#ff8a9b'; cx.beginPath(); cx.arc(-8,-8,12,0,6.28); cx.fill();
+  cx.fillStyle='#c42a44'; cx.beginPath(); cx.moveTo(-7,-24); cx.lineTo(7,-24); cx.lineTo(3,-62); cx.lineTo(-3,-62); cx.closePath(); cx.fill();
+  cx.fillStyle='#1d2350'; cx.beginPath(); cx.arc(0,0,10,0,6.28); cx.fill();
+  cx.fillStyle='rgba(255,255,255,.6)'; cx.beginPath(); cx.arc(0,0,10+((now/40)%8),0,6.28); cx.fill();
+  cx.restore();
+}
+let last=performance.now();
+function loop(now){ const dt=Math.min(0.05,(now-last)/1000); last=now; if(S.running) step(dt); draw(now); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+/* ---------- düğmeler ---------- */
+async function start(){
+  audio();
+  try{ if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); }catch(e){}
+  addEventListener('devicemotion',onMotion);
+  try{ document.documentElement.requestFullscreen&&await document.documentElement.requestFullscreen(); }catch(e){}
+  try{ screen.orientation&&screen.orientation.lock&&await screen.orientation.lock('landscape'); }catch(e){}
+  try{ navigator.wakeLock&&await navigator.wakeLock.request('screen'); }catch(e){}
+  $('start').classList.add('off'); S.running=true; tilt.base=null;
+  setTimeout(()=>{ const ok=tilt.ok;
+    $('sensor').textContent=ok?'Eğme sensörü çalışıyor.':'Bu pencerede eğme sensörü yok. Parmakla sürükleyerek uçabilirsin; sensör için sayfayı kendi https adresinde aç.';
+    $('tip').textContent=ok?'Direksiyonu çevir! Düz tutup "Ortala"ya basabilirsin.':'Parmağını ekranda sağa sola sürükle';
+    setTimeout(()=>$('tip').style.display='none',6000); },1500);
+}
+$('go').onclick=start;
+$('center').onclick=calibrate;
+$('modeBtn').onclick=()=>{ S.easy=!S.easy; $('modeBtn').textContent=S.easy?'Kolay':'Usta'; $('modeBtn').classList.toggle('on',!S.easy);
+  toast(S.easy?'Kolay: sadece sağa sola':'Usta: yukarı aşağı da'); rings.length=0; spawnT=0.5; };
+$('gear').onclick=()=>$('panel').classList.toggle('on');
+$('invR').onclick=()=>{ S.invR=!S.invR; $('invR').classList.toggle('on',S.invR); };
+$('invP').onclick=()=>{ S.invP=!S.invP; $('invP').classList.toggle('on',S.invP); };
+$('sound').onclick=()=>{ S.sound=!S.sound; $('sound').classList.toggle('on',S.sound); $('sound').textContent=S.sound?'Ses açık':'Ses kapalı'; };
+}
+</script>
+</body>
+</html>
